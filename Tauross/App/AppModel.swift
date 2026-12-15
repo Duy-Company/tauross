@@ -21,7 +21,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var lastCapture: URL?
     @Published private(set) var captureFolder = CaptureStorage.root
     @Published var diagnostics = ""
+    @Published private(set) var iosDiscoveryIssue: String?
     private var monitoring: Task<Void, Never>?
+    private var developerDevices: [DeveloperDevice] = []
     private var pendingConnections: Set<String> = []
     private var finishingSessions: [UUID: MirrorSession] = [:]
     private var observations: [String: AnyCancellable] = [:]
@@ -68,7 +70,7 @@ final class AppModel: ObservableObject {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
             for session in Array(sessions.values) { session.updateMetrics() }
             tick += 1
-            if tick % 4 == 0 { await refresh(silent: true) }
+            if tick % 4 == 0 { Task { await refresh(silent: true) } }
         }
     }
 
@@ -76,24 +78,48 @@ final class AppModel: ObservableObject {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        let iosDevices = IOSCaptureService.discover()
+        async let android = refreshAndroid(silent: silent)
+        await refreshIOS(usb: IOSCaptureService.discover())
+        let androidStatus = await android
+        let iosStatus = iosDiscoveryIssue ?? "CoreDevice + USB"
+        diagnostics = "\(androidStatus)\niOS · \(iosStatus)\n\n" + devices.map { "\($0.name) · \($0.connection) · \($0.state)" }.joined(separator: "\n")
+    }
+
+    private func refreshAndroid(silent: Bool) async -> String {
         do {
-            let androidDevices = try await ADBService.devices()
-            updateDevices(androidDevices + iosDevices)
-            diagnostics = "Bundled ADB · 35.0.2\nscrcpy-server · 3.3.4\nVideo · H.264 / VideoToolbox\niOS · CoreMediaIO / AVFoundation\n\n" + devices.map { "\($0.name) · \($0.connection) · \($0.state)" }.joined(separator: "\n")
+            let android = try await ADBService.devices()
+            updateDevices(android + devices.filter { $0.platform == .ios }, verifiedPlatforms: [.android])
+            return "Bundled ADB · 35.0.2\nscrcpy-server · 3.3.4\nVideo · H.264 / VideoToolbox"
         } catch {
-            // Android discovery failed, so only the iOS result can prove a disconnect.
-            updateDevices(devices.filter { $0.platform == .android } + iosDevices, verifiedPlatforms: [.ios])
-            diagnostics = error.localizedDescription
             if !silent { self.error = "Unable to discover Android devices.\n" + error.localizedDescription }
+            return error.localizedDescription
         }
+    }
+
+    func refreshIOS(usb: [MirrorDevice], discover: () async throws -> [DeveloperDevice] = DeviceControl.devices) async {
+        func publish() {
+            let ios = DeveloperDevice.combine(developerDevices, usb: usb)
+            updateDevices(devices.filter { $0.platform == .android } + ios, verifiedPlatforms: [.ios])
+        }
+        // USB capture and Xcode discovery are independent. Keep the last paired
+        // inventory while Xcode starts, including during a temporary scan failure.
+        if !usb.isEmpty { publish() }
+        do {
+            developerDevices = try await discover()
+            iosDiscoveryIssue = nil
+        } catch {
+            iosDiscoveryIssue = error.localizedDescription
+        }
+        publish()
     }
 
     func updateDevices(_ devices: [MirrorDevice], verifiedPlatforms: Set<DevicePlatform> = [.android, .ios]) {
         self.devices = devices
         if !devices.contains(where: { $0.id == selectedID }) { selectedID = devices.first(where: \.isReady)?.id ?? devices.first?.id }
         let disconnected = sessions.values.filter { session in
-            verifiedPlatforms.contains(session.device.platform) && !devices.contains { $0.id == session.device.id && $0.isReady }
+            verifiedPlatforms.contains(session.device.platform) && !devices.contains {
+                $0.id == session.device.id && ($0.isReady || session.isWaitingForUnlock)
+            }
         }
         for session in disconnected {
             sessionFailed(session, message: "Device disconnected. Check the USB cable or Wi-Fi connection and try again.")
@@ -106,7 +132,7 @@ final class AppModel: ObservableObject {
         guard device.isReady, pendingConnections.insert(device.id).inserted else { return }
         defer { pendingConnections.remove(device.id) }
         error = nil
-        if device.platform == .ios {
+        if device.platform == .ios && !device.usesCoreDevice {
             guard await requestIOSAccess() else {
                 reportError("Allow Tauross in System Settings → Privacy & Security → Camera to access the iPhone screen source.", for: device)
                 return

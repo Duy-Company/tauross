@@ -19,3 +19,12 @@ Upstream: [ADB source](https://android.googlesource.com/platform/packages/module
 **Sparkle 2.10.1** is fetched at build time from the official repository, pinned in `Tauross.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` to revision `ab7d71291238df6e0492143b120c9b696a35f603`. SwiftPM verifies its binary artifact checksum. The framework and its updater helpers are embedded in the shipped app; end users do not install it separately.
 
 Sparkle's license is bundled at `Tauross/Resources/Licenses/Sparkle-LICENSE.txt`. See [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1).
+
+## iOS developer bridge (experimental)
+
+Xcode builds `Helpers/IOSBridge.m` into `Contents/Helpers/TaurossIOSBridge` for both Mac architectures. The helper uses the CoreDevice installation provided by Xcode and AVConference from macOS. No Apple private frameworks or third-party executables are copied into the application for this feature.
+
+- Media negotiation, frame delivery and absolute pointer reports are adapted from [ipb](https://github.com/ipbtools/ipb/tree/8c227a10710dad479852aa0203de729fed57471b), MIT. See `Tauross/Resources/Licenses/ipb-LICENSE`.
+- The HID request format and reports in the helper and `IOSRemoteSession.swift` are based on [iphone-use](https://github.com/shelken/iphone-use/tree/6bf94902f1c30aac712ae594a9a3a08136157a48), MIT. See `Tauross/Resources/Licenses/iphone-use-LICENSE`.
+
+The bridge's `--check` option verifies the local framework symbols without connecting to a device. It cannot verify the private wire format or operating-system compatibility on a phone.

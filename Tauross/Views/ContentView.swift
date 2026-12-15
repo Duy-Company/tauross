@@ -22,8 +22,13 @@ struct ContentView: View {
                             Text(platform.rawValue).font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(Moss.muted).padding(.horizontal, 8)
                             let devices = model.devices.filter { $0.platform == platform }
-                            if devices.isEmpty {
-                                Text("No devices connected").font(.system(size: 12)).foregroundStyle(Moss.muted)
+                            if platform == .ios, let issue = model.iosDiscoveryIssue {
+                                Text("Wi-Fi discovery: " + issue)
+                                    .font(.system(size: 12)).foregroundStyle(Moss.muted)
+                                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
+                            } else if devices.isEmpty {
+                                Text(platform == .ios && model.isRefreshing ? "Looking for devices…" : "No devices connected")
+                                    .font(.system(size: 12)).foregroundStyle(Moss.muted)
                                     .padding(.horizontal, 8).padding(.vertical, 10)
                             }
                             ForEach(devices) { device in
@@ -71,7 +76,7 @@ struct ContentView: View {
             }
             Spacer()
             if let session = model.sessions[device.id] {
-                Text(session.isConnecting ? "Connecting" : "Mirroring").font(.system(size: 10, weight: .medium))
+                Text(session.isWaitingForUnlock ? "Locked" : (session.isConnecting ? "Connecting" : "Mirroring")).font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Moss.accent)
             } else {
                 Circle().fill(device.isReady ? Moss.accent : .orange).frame(width: 6, height: 6)

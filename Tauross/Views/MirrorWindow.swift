@@ -8,6 +8,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
     private var dimensionsObserver: AnyCancellable?
     private var lastSize = CGSize.zero
     private var tools: NSPanel?
+    private var locationWindow: NSWindow?
     private static var nextCascadePoint = NSPoint.zero
 
     init(model: MirrorSession) {
@@ -22,6 +23,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 736),
                 styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = model.device.name
+            window.acceptsMouseMovedEvents = model.device.usesCoreDevice
             NativeWindowChrome.configure(window)
             window.identifier = NSUserInterfaceItemIdentifier("tauross-mirror-\(model.device.id)")
             window.isReleasedWhenClosed = false
@@ -45,7 +47,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
             tools.isOpaque = false
             tools.hasShadow = true
             tools.appearance = NSAppearance(named: .aqua)
-            tools.contentView = NSHostingView(rootView: MirrorToolsView(model: model))
+            tools.contentView = NSHostingView(rootView: MirrorToolsView(model: model) { [weak self] in self?.showLocation() })
             self.tools = tools
             window.addChildWindow(tools, ordered: .above)
             updateDimensions(model.dimensions)
@@ -83,9 +85,24 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
         positionTools()
     }
 
+    private func showLocation() {
+        guard let model, let id = model.device.coreDeviceID else { return }
+        if locationWindow == nil {
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 510),
+                                 styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+            panel.title = "Location · " + model.device.name
+            panel.isReleasedWhenClosed = false
+            panel.contentView = NSHostingView(rootView: LocationView(device: id))
+            panel.contentMinSize = NSSize(width: 680, height: 455)
+            panel.center()
+            locationWindow = panel
+        }
+        locationWindow?.makeKeyAndOrderFront(nil)
+    }
+
     private func positionTools() {
         guard let window, let tools, let model else { return }
-        let height: CGFloat = model.device.platform == .android ? 434 : 114
+        let height: CGFloat = model.device.platform == .android ? 434 : (model.device.usesCoreDevice ? 192 : 153)
         let available = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         let right = window.frame.maxX + 8
         let x = right + 52 <= available.maxX ? right : window.frame.minX - 60
@@ -102,6 +119,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
     func windowDidExitFullScreen(_ notification: Notification) { tools?.orderFront(nil); positionTools() }
 
     private func closeTools() {
+        locationWindow?.close(); locationWindow = nil
         if let tools { window?.removeChildWindow(tools); tools.close() }
         tools = nil
     }
@@ -126,11 +144,33 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
 
 private struct MirrorContentView: View {
     @ObservedObject var model: MirrorSession
+    @AppStorage(IOSInput.hoverPreferenceKey) private var hoverEnabled = true
+    private var iosHandler: ((IOSInput) -> Void)? {
+        guard model.canControlIOS else { return nil }
+        return { model.iosInput($0) }
+    }
+
     var body: some View {
         ZStack {
-            VideoView(surface: model.surface, controlEnabled: model.canControl, onInput: model.input)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if model.isConnecting { ProgressView().tint(.white).controlSize(.small) }
+            if model.isWaitingForUnlock {
+                Color.black
+                VStack(spacing: 12) {
+                    Image(systemName: "lock.fill").font(.title2).foregroundStyle(Moss.accent)
+                    Text("Waiting for unlock").font(.headline)
+                    Text("Unlock \(model.device.name) to continue mirroring automatically.")
+                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Cancel") { model.close() }
+                        .buttonStyle(MossButton()).keyboardShortcut(.cancelAction)
+                }
+                .padding(18).frame(maxWidth: 260)
+                .background(Moss.background, in: RoundedRectangle(cornerRadius: 14))
+                .padding(12)
+            } else {
+                VideoView(surface: model.surface, controlEnabled: model.canControl, onInput: model.input,
+                          iosInput: iosHandler, hoverEnabled: model.canControlIOS && hoverEnabled)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.isConnecting { ProgressView().tint(.white).controlSize(.small) }
+            }
         }
         .background(.black).ignoresSafeArea()
         .overlay(alignment: .bottom) { CaptureNotice(notice: model.notice, url: model.lastCapture) { model.notice = nil }.padding(10) }
@@ -142,6 +182,7 @@ private struct MirrorContentView: View {
 
 private struct MirrorToolsView: View {
     @ObservedObject var model: MirrorSession
+    let showLocation: () -> Void
 
     var body: some View {
         VStack(spacing: 3) {
@@ -156,6 +197,12 @@ private struct MirrorToolsView: View {
                 tool("Rotate Device", symbol: "rotate.right", enabled: model.canControl) { model.rotateDevice() }
                 tool("Notifications", symbol: "bell", enabled: model.canControl) { model.input(Data([5])) }
                 Divider().padding(.horizontal, 10)
+            } else {
+                if model.device.usesCoreDevice {
+                    tool("Home", symbol: "house", enabled: model.canControlIOS) { model.iosInput(.home) }
+                }
+                tool(model.device.coreDeviceID == nil ? "Location requires pairing in Device Hub" : "Location",
+                     symbol: "location", enabled: model.device.coreDeviceID != nil && !model.isWaitingForUnlock, action: showLocation)
             }
             tool("Save Screenshot (⌘S)", symbol: "camera", enabled: model.isStreaming) { model.screenshot() }
             tool(model.isStartingRecording ? "Cancel Recording" : (model.hasRecording ? "Stop Recording (⇧⌘R)" : "Start Recording (⇧⌘R)"),

@@ -7,6 +7,7 @@ python3 Scripts/check-release.py
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Config/Info.plist)
 APP='build/DerivedData/Build/Products/Release/Tauross.app'
 lipo "$APP/Contents/MacOS/Tauross" -verify_arch arm64 x86_64
+lipo "$APP/Contents/Helpers/TaurossIOSBridge" -verify_arch arm64 x86_64
 lipo "$APP/Contents/Resources/Resources/Tools/adb" -verify_arch arm64 x86_64
 python3 Scripts/check-release.py --app "$APP"
 mkdir -p dist

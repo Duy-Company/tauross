@@ -55,7 +55,10 @@ struct TaurossApp: App {
                 Button("Show Captures in Finder") { model.showCaptures() }
                 Divider()
                 Button("Back") { model.commandSession?.key(4) }.disabled(model.commandSession?.canControl != true)
-                Button("Home") { model.commandSession?.key(3) }.disabled(model.commandSession?.canControl != true)
+                Button("Home") {
+                    if let session = model.commandSession, session.canControlIOS { session.iosInput(.home) }
+                    else { model.commandSession?.key(3) }
+                }.disabled(model.commandSession?.canControl != true && model.commandSession?.canControlIOS != true)
                 Button("Recent Apps") { model.commandSession?.key(187) }.disabled(model.commandSession?.canControl != true)
                 Button("Rotate Device") { model.commandSession?.rotateDevice() }.disabled(model.commandSession?.canControl != true)
             }

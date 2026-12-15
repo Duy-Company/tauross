@@ -3,7 +3,9 @@ import Foundation
 enum BundledTools {
     static var resourceRoot: URL {
         #if SWIFT_PACKAGE
-        return Bundle.module.bundleURL.appendingPathComponent("Resources")
+        // SwiftPM can emit either a flat bundle or a macOS Contents/Resources layout.
+        return Bundle.module.url(forResource: "Resources", withExtension: nil)
+            ?? Bundle.module.bundleURL.appendingPathComponent("Resources")
         #else
         return Bundle.main.resourceURL!.appendingPathComponent("Resources")
         #endif

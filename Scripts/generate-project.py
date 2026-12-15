@@ -25,6 +25,11 @@ obj('product', 'isa = PBXFileReference; explicitFileType = wrapper.application; 
 obj('products', f'isa = PBXGroup; children = ({ident("product")}); name = Products; sourceTree = "<group>";')
 obj('group', f'isa = PBXGroup; children = ({",".join(source_refs + [ident("resources"), ident("plist"), ident("products")])}); sourceTree = "<group>";')
 obj('sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(build_refs)}); runOnlyForDeploymentPostprocessing = 0;')
+bridge_script = '"$SRCROOT/Scripts/build-ios-bridge.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/TaurossIOSBridge"'
+obj('ios-bridge', f'''isa = PBXShellScriptBuildPhase; name = "Build iOS Bridge"; buildActionMask = 2147483647;
+    inputPaths = ("$(SRCROOT)/Helpers/IOSBridge.m","$(SRCROOT)/Scripts/build-ios-bridge.sh");
+    outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/TaurossIOSBridge");
+    shellPath = /bin/zsh; shellScript = {quote(bridge_script)}; runOnlyForDeploymentPostprocessing = 0;''')
 obj('resource-phase', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({ident("resources-build")}); runOnlyForDeploymentPostprocessing = 0;')
 obj('sparkle-package', 'isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = { kind = exactVersion; version = 2.10.1; };')
 obj('sparkle-product', f'isa = XCSwiftPackageProductDependency; package = {ident("sparkle-package")}; productName = Sparkle;')
@@ -49,7 +54,7 @@ for scope in ['project', 'target']:
 obj('target', f'''isa = PBXNativeTarget; name = Tauross; productName = Tauross;
     productType = "com.apple.product-type.application"; productReference = {ident("product")};
     buildConfigurationList = {ident("target-configs")};
-    buildPhases = ({ident("sources")},{ident("framework-phase")},{ident("resource-phase")});
+    buildPhases = ({ident("sources")},{ident("framework-phase")},{ident("resource-phase")},{ident("ios-bridge")});
     packageProductDependencies = ({ident("sparkle-product")});
     buildRules = (); dependencies = ();''')
 obj('project', f'''isa = PBXProject; attributes = {{ LastUpgradeCheck = 2630; }};

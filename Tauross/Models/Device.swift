@@ -12,6 +12,9 @@ struct MirrorDevice: Identifiable, Equatable {
     let platform: DevicePlatform
     let connection: String
     let state: String
+    // CoreDevice UUID for developer services. USB capture still uses the AVFoundation ID.
+    var coreDeviceID: String?
+    var usesCoreDevice = false
     var isReady: Bool { state == "device" }
     var stateLabel: String {
         switch state {

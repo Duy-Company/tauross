@@ -5,11 +5,15 @@ struct VideoView: NSViewRepresentable {
     let surface: VideoSurface
     let controlEnabled: Bool
     let onInput: (Data) -> Void
+    var iosInput: ((IOSInput) -> Void)?
+    var hoverEnabled = false
 
     func makeNSView(context: Context) -> VideoNSView { VideoNSView(surface: surface, onInput: onInput) }
     func updateNSView(_ nsView: VideoNSView, context: Context) {
         nsView.setSurface(surface)
         nsView.controlEnabled = controlEnabled
+        nsView.iosInput = iosInput
+        nsView.hoverEnabled = hoverEnabled
     }
 }
 
@@ -23,7 +27,23 @@ final class VideoNSView: NSView, NSUserInterfaceValidations {
     private var format: CMVideoFormatDescription?
     private var imageSize = CGSize(width: 1, height: 1)
     private var dragging = false
+    private var hoverArea: NSTrackingArea?
+    private var pendingHover: CGPoint?
+    var hoverEnabled = false {
+        didSet {
+            guard hoverEnabled != oldValue else { return }
+            pendingHover = nil
+            if let hoverArea { removeTrackingArea(hoverArea); self.hoverArea = nil }
+            if hoverEnabled {
+                let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
+                    .mouseEnteredAndExited, .mouseMoved], owner: self, userInfo: nil)
+                addTrackingArea(area)
+                hoverArea = area
+            }
+        }
+    }
     var controlEnabled = false
+    var iosInput: ((IOSInput) -> Void)?
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
 
@@ -52,6 +72,8 @@ final class VideoNSView: NSView, NSUserInterfaceValidations {
         }
     }
     private func render() {
+        // Drain at most one move per refresh, even when video is static.
+        flushHover()
         guard let (image, next) = surface.frame(after: sequence) else { return }
         sequence = next
         imageSize = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
@@ -77,16 +99,38 @@ final class VideoNSView: NSView, NSUserInterfaceValidations {
         return CGPoint(x: max(0, min(imageSize.width - 1, (p.x - rect.minX) / rect.width * imageSize.width)),
                        y: max(0, min(imageSize.height - 1, (p.y - rect.minY) / rect.height * imageSize.height)))
     }
+    private func normalized(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x / max(1, imageSize.width - 1), y: point.y / max(1, imageSize.height - 1))
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        guard hoverEnabled, iosInput != nil, !dragging, imageSize.width > 1 else { return }
+        pendingHover = point(event).map(normalized)
+    }
+    override func mouseExited(with event: NSEvent) { pendingHover = nil }
+
+    private func flushHover() {
+        guard let pendingHover else { return }
+        self.pendingHover = nil
+        if hoverEnabled, !dragging { iosInput?(.hover(pendingHover)) }
+    }
+
     private func touch(_ event: NSEvent, action: UInt8) {
-        guard controlEnabled, let p = point(event, clamp: dragging) else { return }
+        guard controlEnabled || iosInput != nil, let p = point(event, clamp: dragging) else { return }
+        if let iosInput {
+            iosInput(.touch(normalized(p), down: action != 1))
+            return
+        }
         onInput(ScrcpyControl.touch(action: action, x: Int(p.x), y: Int(p.y), width: Int(imageSize.width), height: Int(imageSize.height)))
     }
     override func mouseDown(with event: NSEvent) {
+        pendingHover = nil
         if event.modifierFlags.contains(.command) {
             window?.performDrag(with: event)
             return
         }
-        guard controlEnabled, point(event) != nil else { return }
+        guard controlEnabled || iosInput != nil, point(event) != nil else { return }
         window?.makeFirstResponder(self); dragging = true; touch(event, action: 0)
     }
     override func mouseDragged(with event: NSEvent) { if dragging { touch(event, action: 2) } }
@@ -142,6 +186,7 @@ final class VideoNSView: NSView, NSUserInterfaceValidations {
         return true
     }
     override func keyDown(with event: NSEvent) {
+        if let iosInput, let input = IOSInput.keyboardEvent(event) { iosInput(input); return }
         guard controlEnabled else { super.keyDown(with: event); return }
         let mapping: [UInt16: UInt32] = [36: 66, 51: 67, 53: 4, 48: 61, 123: 21, 124: 22, 125: 20, 126: 19, 117: 112]
         if let code = mapping[event.keyCode] { key(code) }

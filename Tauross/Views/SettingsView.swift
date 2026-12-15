@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var platform: DevicePlatform = .android
+    @AppStorage(IOSInput.hoverPreferenceKey) private var hoverEnabled = true
     @State private var showWiFi = false
     @State private var windowProbe = NSView(frame: .zero)
 
@@ -35,9 +36,10 @@ struct SettingsView: View {
                     }
                 } else {
                     Section("Connection") {
-                        LabeledContent("Source", value: "USB")
-                        LabeledContent("Video quality", value: "Automatic")
-                        LabeledContent("Control", value: "View only")
+                        LabeledContent("iOS 27+ with Xcode 27.2", value: "Wi-Fi or USB · Control")
+                        LabeledContent("Stream quality", value: "Automatic (CoreDevice)")
+                        Toggle("Show pointer on hover", isOn: $hoverEnabled)
+                        LabeledContent("USB capture", value: "View only")
                     }
                 }
                 Section {
@@ -64,7 +66,7 @@ struct SettingsView: View {
                 } footer: {
                     Text((platform == .android
                          ? "Recording quality is saved separately. While recording, capture uses the higher quality requested by the stream or recording. Changing capture quality briefly reconnects the mirror. Changes apply to the next recording."
-                         : "Encoded from the USB video source. Changes apply to the next recording; source quality remains automatic.")
+                         : "Encoded from the active iOS video source. Changes apply to the next recording; source quality remains automatic.")
                          + " For smaller files, choose HEVC with a lower bitrate. Recordings contain video only.")
                 }
                 Section("Saved Captures") {
@@ -95,7 +97,7 @@ struct SettingsView: View {
                 }.padding(.horizontal, 20).padding(.bottom, 18)
             }
         }
-        .frame(width: 480, height: platform == .android ? 780 : 560)
+        .frame(width: 480, height: platform == .android ? 780 : 600)
         .background(Moss.background).foregroundStyle(Moss.text).tint(Moss.accent)
         .background(SettingsWindowProbe(view: windowProbe))
         .preferredColorScheme(.light)

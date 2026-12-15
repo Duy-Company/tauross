@@ -13,6 +13,7 @@ final class MirrorSession: ObservableObject, Identifiable {
     let id = UUID()
     let device: MirrorDevice
     @Published private(set) var isConnecting = false
+    @Published private(set) var isWaitingForUnlock = false
     @Published private(set) var isStreaming = false
     @Published private(set) var isRecording = false
     @Published private(set) var isStartingRecording = false
@@ -32,6 +33,7 @@ final class MirrorSession: ObservableObject, Identifiable {
     private let captureDestination: (String, DevicePlatform, String) throws -> URL
     private var android: AndroidSession?
     private var ios: IOSCaptureService?
+    private var remote: IOSRemoteSession?
     private var androidCaptureOptions = StreamOptions()
     private var activeOptions: StreamOptions
     private var recorder: VideoRecorder?
@@ -56,6 +58,7 @@ final class MirrorSession: ObservableObject, Identifiable {
     var hasSession: Bool { isConnecting || isStreaming }
     var hasRecording: Bool { recorder != nil }
     private var activeDevice: MirrorDevice? { hasSession ? device : nil }
+    var canControlIOS: Bool { isStreaming && device.usesCoreDevice }
     var canControl: Bool { isStreaming && device.platform == .android && activeOptions.control }
 
     func start() {
@@ -79,6 +82,13 @@ final class MirrorSession: ObservableObject, Identifiable {
                 androidCaptureOptions = activeOptions
                 let capture = AndroidSession(surface: surface, onClipboard: clipboardReceiver(for: token), onFailure: failure)
                 android = capture; capture.start(device: device, options: activeOptions)
+            } else if device.usesCoreDevice, let id = device.coreDeviceID {
+                let capture = IOSRemoteSession()
+                remote = capture
+                capture.start(device: id, surface: surface, onWaiting: { [weak self] waiting in
+                    guard let self, self.generation == token else { return }
+                    self.setWaitingForUnlock(waiting)
+                }, onFailure: failure)
             } else {
                 let capture = IOSCaptureService(surface: surface)
                 ios = capture; capture.start(id: device.id, onFailure: failure)
@@ -103,6 +113,8 @@ final class MirrorSession: ObservableObject, Identifiable {
         generation = UUID()
         android?.stop(); android = nil
         ios?.stop(); ios = nil
+        remote?.stop(); remote = nil
+        isWaitingForUnlock = false
         isConnecting = false; isStreaming = false; connectingSince = nil
         fps = 0; mbps = 0
         window?.dismissMirror(); window = nil
@@ -114,8 +126,19 @@ final class MirrorSession: ObservableObject, Identifiable {
         start()
     }
 
+    func setWaitingForUnlock(_ waiting: Bool) {
+        guard device.usesCoreDevice, hasSession, isWaitingForUnlock != waiting else { return }
+        isWaitingForUnlock = waiting
+        isConnecting = true
+        isStreaming = false
+        if waiting { surface.reset() }
+        fps = 0; mbps = 0; lastFrameCount = 0; lastMetricDate = Date()
+        // Give the new stream its full first-frame budget after the user unlocks.
+        connectingSince = waiting ? nil : Date()
+    }
+
     func updateMetrics() {
-        guard hasSession else { return }
+        guard hasSession, !isWaitingForUnlock else { return }
         let (size, count, _, rate) = surface.metrics()
         if count > 0 {
             dimensions = size
@@ -127,6 +150,7 @@ final class MirrorSession: ObservableObject, Identifiable {
         }
     }
 
+    func iosInput(_ event: IOSInput) { if canControlIOS { remote?.send(event) } }
     func key(_ code: UInt32) { if canControl { android?.key(code) } }
     func rotateDevice() { if canControl { android?.send(Data([11])) } }
     func input(_ data: Data) { if canControl { android?.send(data) } }
