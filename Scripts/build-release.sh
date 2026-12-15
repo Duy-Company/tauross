@@ -6,9 +6,12 @@ python3 Scripts/check-release.py
 
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Config/Info.plist)
 APP='build/DerivedData/Build/Products/Release/Tauross.app'
-lipo "$APP/Contents/MacOS/Tauross" -verify_arch arm64 x86_64
-lipo "$APP/Contents/Helpers/TaurossIOSBridge" -verify_arch arm64 x86_64
-lipo "$APP/Contents/Resources/Resources/Tools/adb" -verify_arch arm64 x86_64
+# Xcode 27.2's lipo accepts a single architecture per verification.
+for arch in arm64 x86_64; do
+  lipo "$APP/Contents/MacOS/Tauross" -verify_arch "$arch"
+  lipo "$APP/Contents/Helpers/TaurossIOSBridge" -verify_arch "$arch"
+  lipo "$APP/Contents/Resources/Resources/Tools/adb" -verify_arch "$arch"
+done
 python3 Scripts/check-release.py --app "$APP"
 mkdir -p dist
 ZIP="Tauross-$VERSION-macos-universal.zip"
