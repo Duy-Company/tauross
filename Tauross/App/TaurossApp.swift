@@ -42,6 +42,10 @@ struct TaurossApp: App {
             CommandMenu("Device") {
                 Button("Mirror") { Task { await model.connect() } }
                     .disabled(model.selectedDevice?.isReady != true)
+                if let device = model.selectedDevice, device.usesIOSControl, device.locationEndpoint?.wired == true {
+                    Button("Enable Wi-Fi for This Device") { Task { await model.enableDeviceWiFi(device) } }
+                        .disabled(model.settingUpWiFi)
+                }
                 Button("Stop Mirroring") { model.commandSession?.close() }.keyboardShortcut(".")
                     .disabled(model.commandSession == nil)
                 Button("Stop All Mirroring") { model.stopAll() }.disabled(!model.hasSessions)

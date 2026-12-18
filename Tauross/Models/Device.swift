@@ -7,14 +7,20 @@ enum DevicePlatform: String, CaseIterable, Identifiable {
 }
 
 struct MirrorDevice: Identifiable, Equatable {
-    let id: String
+    var id: String
     let name: String
     let platform: DevicePlatform
     let connection: String
     let state: String
     // CoreDevice UUID for developer services. USB capture still uses the AVFoundation ID.
+    var usbScreenID: String?
     var coreDeviceID: String?
     var usesCoreDevice = false
+    var locationEndpoint: IOSDeviceEndpoint?
+    var builtInEndpoint: IOSDeviceEndpoint?
+    var fallbackCoreID: String?
+    var offersUSBViewOnly = false
+    var usesIOSControl: Bool { usesCoreDevice || builtInEndpoint != nil }
     var isReady: Bool { state == "device" }
     var stateLabel: String {
         switch state {

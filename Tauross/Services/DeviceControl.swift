@@ -1,6 +1,23 @@
 import Foundation
 import CoreLocation
 
+// AVFoundation, usbmuxd and CoreDevice can format the same hardware UDID
+// differently. Only normalize the separator of a modern 8+16 hex UDID.
+enum IOSIdentifier {
+    static func canonical(_ raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = value.split(separator: "-", omittingEmptySubsequences: false)
+        if parts.count == 2, parts[0].count == 8, parts[1].count == 16,
+           parts.joined().allSatisfy(\.isHexDigit) { return parts.joined() }
+        return value
+    }
+
+    static func matches(_ first: String?, _ second: String) -> Bool {
+        guard let first, !canonical(first).isEmpty else { return false }
+        return canonical(first) == canonical(second)
+    }
+}
+
 struct DeveloperDevice: Decodable {
     struct Hardware: Decodable {
         let reality, deviceType, productType, udid: String?
@@ -35,7 +52,12 @@ struct DeveloperDevice: Decodable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         identifier = try fields.decode(String.self, forKey: .identifier)
         let inventory = try? fields.decode(Inventory.self, forKey: .properties)
-        hardwareProperties = inventory?.hardware ?? (try? fields.decode(Hardware.self, forKey: .hardwareProperties))
+        let legacyHardware = try? fields.decode(Hardware.self, forKey: .hardwareProperties)
+        let hardware = inventory?.hardware
+        hardwareProperties = Hardware(reality: hardware?.reality ?? legacyHardware?.reality,
+                                      deviceType: hardware?.deviceType ?? legacyHardware?.deviceType,
+                                      productType: hardware?.productType ?? legacyHardware?.productType,
+                                      udid: hardware?.udid ?? legacyHardware?.udid)
         let legacy = try? fields.decode(Properties.self, forKey: .deviceProperties)
         deviceProperties = Properties(
             name: inventory?.state?.name ?? legacy?.name,
@@ -70,6 +92,14 @@ struct DeveloperDevice: Decodable {
         default: source = "Paired"
         }
 
+        // The USB connection can appear before Camera access exposes its muxed screen.
+        // Let Mirror request access and resolve this exact device when the user clicks.
+        if let major, major < 27, connection.transportType == "wired",
+           connection.tunnelState != "unavailable", let udid = hardwareProperties?.udid, !udid.isEmpty {
+            return MirrorDevice(id: udid, name: deviceProperties?.name ?? "iOS device", platform: .ios,
+                                connection: "USB · View only", state: "device", coreDeviceID: identifier)
+        }
+
         let state: String
         if connection.tunnelState == "unavailable" {
             state = "Offline"
@@ -93,14 +123,15 @@ struct DeveloperDevice: Decodable {
         // Keep a separate, explicitly view-only USB choice if the private stream is unavailable.
         let legacy = usb.map { source in
             let matched = developers.first {
-                $0.isPairedPhoneOrTablet && $0.hardwareProperties?.udid?.caseInsensitiveCompare(source.id) == .orderedSame
+                $0.isPairedPhoneOrTablet && IOSIdentifier.matches($0.hardwareProperties?.udid, source.id)
             }
             return MirrorDevice(id: source.id, name: source.name, platform: .ios,
-                                connection: "USB · View only", state: source.state, coreDeviceID: matched?.identifier)
+                                connection: "USB · View only", state: source.state,
+                                usbScreenID: source.usbScreenID, coreDeviceID: matched?.identifier)
         }
         let paired = developers.compactMap(\.mirror).filter { row in
             // An older wired phone already has its single usable AVFoundation row.
-            row.isReady || !legacy.contains { $0.coreDeviceID == row.coreDeviceID }
+            (row.usesCoreDevice && row.isReady) || !legacy.contains { $0.coreDeviceID == row.coreDeviceID }
         }
         return paired.filter(\.isReady) + legacy + paired.filter { !$0.isReady }
     }

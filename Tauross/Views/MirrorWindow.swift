@@ -8,7 +8,6 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
     private var dimensionsObserver: AnyCancellable?
     private var lastSize = CGSize.zero
     private var tools: NSPanel?
-    private var locationWindow: NSWindow?
     private static var nextCascadePoint = NSPoint.zero
 
     init(model: MirrorSession) {
@@ -23,7 +22,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 736),
                 styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = model.device.name
-            window.acceptsMouseMovedEvents = model.device.usesCoreDevice
+            window.acceptsMouseMovedEvents = model.device.usesIOSControl
             NativeWindowChrome.configure(window)
             window.identifier = NSUserInterfaceItemIdentifier("tauross-mirror-\(model.device.id)")
             window.isReleasedWhenClosed = false
@@ -86,23 +85,13 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
     }
 
     private func showLocation() {
-        guard let model, let id = model.device.coreDeviceID else { return }
-        if locationWindow == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 510),
-                                 styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
-            panel.title = "Location · " + model.device.name
-            panel.isReleasedWhenClosed = false
-            panel.contentView = NSHostingView(rootView: LocationView(device: id))
-            panel.contentMinSize = NSSize(width: 680, height: 455)
-            panel.center()
-            locationWindow = panel
-        }
-        locationWindow?.makeKeyAndOrderFront(nil)
+        guard let model else { return }
+        LocationWindows.shared.show(for: model)
     }
 
     private func positionTools() {
         guard let window, let tools, let model else { return }
-        let height: CGFloat = model.device.platform == .android ? 434 : (model.device.usesCoreDevice ? 192 : 153)
+        let height: CGFloat = model.device.platform == .android ? 434 : (model.device.usesIOSControl ? 192 : 153)
         let available = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         let right = window.frame.maxX + 8
         let x = right + 52 <= available.maxX ? right : window.frame.minX - 60
@@ -119,7 +108,6 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, Mirror
     func windowDidExitFullScreen(_ notification: Notification) { tools?.orderFront(nil); positionTools() }
 
     private func closeTools() {
-        locationWindow?.close(); locationWindow = nil
         if let tools { window?.removeChildWindow(tools); tools.close() }
         tools = nil
     }
@@ -198,11 +186,11 @@ private struct MirrorToolsView: View {
                 tool("Notifications", symbol: "bell", enabled: model.canControl) { model.input(Data([5])) }
                 Divider().padding(.horizontal, 10)
             } else {
-                if model.device.usesCoreDevice {
+                if model.device.usesIOSControl {
                     tool("Home", symbol: "house", enabled: model.canControlIOS) { model.iosInput(.home) }
                 }
-                tool(model.device.coreDeviceID == nil ? "Location requires pairing in Device Hub" : "Location",
-                     symbol: "location", enabled: model.device.coreDeviceID != nil && !model.isWaitingForUnlock, action: showLocation)
+                tool("Location",
+                     symbol: "location", enabled: model.isStreaming && !model.isWaitingForUnlock, action: showLocation)
             }
             tool("Save Screenshot (⌘S)", symbol: "camera", enabled: model.isStreaming) { model.screenshot() }
             tool(model.isStartingRecording ? "Cancel Recording" : (model.hasRecording ? "Stop Recording (⇧⌘R)" : "Start Recording (⇧⌘R)"),

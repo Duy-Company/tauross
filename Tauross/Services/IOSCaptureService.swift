@@ -7,6 +7,12 @@ final class IOSCaptureService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     private let surface: VideoSurface
     private var runtimeObserver: NSObjectProtocol?
     private var disconnectObserver: NSObjectProtocol?
+    private var stopped = false
+    private var resolvedID: String?
+
+    func resolveScreen(_ id: String) {
+        queue.async { [self] in resolvedID = id }
+    }
 
     init(surface: VideoSurface) { self.surface = surface }
     deinit {
@@ -32,36 +38,56 @@ final class IOSCaptureService: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     func start(id: String, onFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [self] in
             do {
-                guard let device = AVCaptureDevice(uniqueID: id), device.hasMediaType(.muxed) else {
-                    throw TaurossError.message("iPhone screen source not found. Unlock the device, connect USB, and choose Trust This Computer.")
-                }
-                let input = try AVCaptureDeviceInput(device: device)
-                let output = AVCaptureVideoDataOutput()
-                output.alwaysDiscardsLateVideoFrames = true
-                output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-                output.setSampleBufferDelegate(self, queue: queue)
-                capture.beginConfiguration()
-                guard capture.canAddInput(input), capture.canAddOutput(output) else {
-                    capture.commitConfiguration()
-                    throw TaurossError.message("Unable to open the iPhone screen source. Close other apps using this device.")
-                }
-                capture.addInput(input)
-                capture.addOutput(output)
-                capture.commitConfiguration()
-                runtimeObserver = NotificationCenter.default.addObserver(forName: .AVCaptureSessionRuntimeError, object: capture, queue: nil) { notification in
-                    let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error
-                    onFailure(error?.localizedDescription ?? "The iOS screen source disconnected.")
-                }
-                disconnectObserver = NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil) { _ in
-                    onFailure("iPhone disconnected from USB.")
-                }
-                capture.startRunning()
+                // Re-enable after Camera authorization, then let macOS publish the source.
+                try Self.enableScreenDevices()
+                try openScreen(id: id, retries: 32, onFailure: onFailure)
             } catch { onFailure(error.localizedDescription) }
         }
     }
 
+    private func openScreen(id: String, retries: Int, onFailure: @escaping @Sendable (String) -> Void) throws {
+        guard !stopped else { return }
+        let id = resolvedID ?? id
+        let source = AVCaptureDevice(uniqueID: id)
+        let device = source?.hasMediaType(.muxed) == true ? source :
+            AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .muxed, position: .unspecified)
+                .devices.first { IOSIdentifier.matches($0.uniqueID, id) }
+        guard let device, device.isConnected, device.hasMediaType(.muxed) else {
+            guard retries > 0 else {
+                throw TaurossError.message("macOS detected the USB connection but did not provide the screen. Unlock the iPhone, confirm Trust, close other capture apps and reconnect USB.")
+            }
+            queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                do { try self?.openScreen(id: id, retries: retries - 1, onFailure: onFailure) }
+                catch { onFailure(error.localizedDescription) }
+            }
+            return
+        }
+        let input = try AVCaptureDeviceInput(device: device)
+        let output = AVCaptureVideoDataOutput()
+        output.alwaysDiscardsLateVideoFrames = true
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        output.setSampleBufferDelegate(self, queue: queue)
+        capture.beginConfiguration()
+        guard capture.canAddInput(input), capture.canAddOutput(output) else {
+            capture.commitConfiguration()
+            throw TaurossError.message("Unable to open the iPhone screen source. Close other apps using this device.")
+        }
+        capture.addInput(input)
+        capture.addOutput(output)
+        capture.commitConfiguration()
+        runtimeObserver = NotificationCenter.default.addObserver(forName: .AVCaptureSessionRuntimeError, object: capture, queue: nil) { notification in
+            let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error
+            onFailure(error?.localizedDescription ?? "The iOS screen source disconnected.")
+        }
+        disconnectObserver = NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil) { _ in
+            onFailure("iPhone disconnected from USB.")
+        }
+        capture.startRunning()
+    }
+
     func stop() {
         queue.async { [self] in
+            stopped = true
             capture.stopRunning()
             capture.beginConfiguration()
             capture.inputs.forEach { capture.removeInput($0) }

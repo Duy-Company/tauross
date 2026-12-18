@@ -1,8 +1,67 @@
 import SwiftUI
 import MapKit
 
+@MainActor
+final class LocationWindows: NSObject, NSWindowDelegate {
+    static let shared = LocationWindows()
+    private var windows: [UUID: (panel: NSWindow, builtIn: BuiltInLocationSession)] = [:]
+
+    func show(for mirror: MirrorSession) {
+        guard mirror.isStreaming, !mirror.isWaitingForUnlock else { return }
+        if let existing = windows[mirror.id] {
+            existing.panel.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let target = mirror.mirrorLocation else {
+            let alert = NSAlert()
+            alert.messageText = "Location is unavailable for this screen"
+            alert.informativeText = "Tauross could not identify the mirrored device. Unlock it, confirm Trust, and reconnect it by USB."
+            alert.runModal()
+            return
+        }
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 510),
+                             styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+        let session = BuiltInLocationSession(target: target)
+        panel.title = "Location · " + mirror.device.name
+        panel.isReleasedWhenClosed = false
+        panel.contentView = NSHostingView(rootView: LocationView(mirror: mirror, builtIn: session))
+        panel.contentMinSize = NSSize(width: 680, height: 455)
+        panel.delegate = self
+        panel.center()
+        windows[mirror.id] = (panel, session)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func close(for mirrorID: UUID) {
+        windows[mirrorID]?.panel.close()
+    }
+
+    func updateEndpoints(_ endpoints: [IOSDeviceEndpoint]) {
+        for window in windows.values { window.builtIn.updateEndpoints(endpoints) }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let panel = notification.object as? NSWindow,
+              let key = windows.first(where: { $0.value.panel === panel })?.key else { return }
+        windows.removeValue(forKey: key)?.builtIn.close()
+    }
+}
+
 struct LocationView: View {
-    let device: String
+    private var target: LocationTarget { builtIn.target }
+    @ObservedObject var mirror: MirrorSession
+    @ObservedObject var builtIn: BuiltInLocationSession
+    @State private var preferBuiltIn = true
+    private var usingBuiltIn: Bool { target.endpoint != nil && (target.coreID == nil || preferBuiltIn) }
+    private var targetAvailable: Bool {
+        guard let current = mirror.mirrorLocation else { return false }
+        if usingBuiltIn { return current.endpoint == target.endpoint }
+        return current.coreID == target.coreID
+    }
+    private var working: Bool { usingBuiltIn ? builtIn.busy : busy }
+    private var failure: String? { usingBuiltIn ? builtIn.error : error }
+    private var detail: String? { usingBuiltIn ? builtIn.message : status }
+
     private static let places: [(String, LocationPoint)] = [
         ("Ho Chi Minh City", .init(latitude: 10.7769, longitude: 106.7009)),
         ("Hanoi", .init(latitude: 21.0285, longitude: 105.8542)),
@@ -10,6 +69,15 @@ struct LocationView: View {
         ("San Francisco", .init(latitude: 37.7749, longitude: -122.4194)),
         ("London", .init(latitude: 51.5072, longitude: -0.1276)),
         ("Tokyo", .init(latitude: 35.6812, longitude: 139.7671))
+    ]
+    private static let walks: [(String, [LocationPoint])] = [
+        ("Nguyen Hue", [.init(latitude: 10.7755, longitude: 106.7010),
+                        .init(latitude: 10.7744, longitude: 106.7026),
+                        .init(latitude: 10.7730, longitude: 106.7046),
+                        .init(latitude: 10.7717, longitude: 106.7064)]),
+        ("The Mall, Central Park", [.init(latitude: 40.7698, longitude: -73.9734),
+                                    .init(latitude: 40.7713, longitude: -73.9723),
+                                    .init(latitude: 40.7726, longitude: -73.9713)])
     ]
     @State private var scenarios: [LocationScenario] = []
     @State private var position: MapCameraPosition = .region(MKCoordinateRegion(
@@ -35,16 +103,17 @@ struct LocationView: View {
             }
             Divider()
             HStack(spacing: 12) {
-                if busy { ProgressView().controlSize(.small) }
+                if working { ProgressView().controlSize(.small) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(error ?? status ?? "Choose a preset or click the map.")
-                        .foregroundStyle(error == nil ? Moss.text : Color.red).lineLimit(2)
-                    Text("Use Stop to restore the device’s real location, even after reopening this window.")
+                    Text(targetAvailable ? (failure ?? detail ?? "Choose a preset or click the map.") : "Waiting for this mirror’s location connection…")
+                        .foregroundStyle(failure == nil ? Moss.text : Color.red).lineLimit(2)
+                    Text(usingBuiltIn ? "Stay connected. Stop or close this window to end simulation." :
+                         "Use Stop to restore the device’s real location, even after reopening this window.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Stop") { apply(.clear, label: "Simulation stopped") }
-                    .buttonStyle(MossButton()).disabled(busy)
+                    .buttonStyle(MossButton()).disabled(working)
                 Button(route ? "Start Route" : "Set Location") {
                     guard let last = points.last else { return }
                     if route {
@@ -54,27 +123,69 @@ struct LocationView: View {
                     }
                 }
                 .buttonStyle(MossButton(primary: true))
-                .disabled(busy || points.count < (route ? 2 : 1))
+                .disabled(working || points.count < (route ? 2 : 1))
             }.padding(14)
         }
+        .disabled(!targetAvailable)
         .background(Moss.background).tint(Moss.accent)
         .preferredColorScheme(.light)
-        .task { await loadScenarios() }
+        .task(id: usingBuiltIn ? nil : target.coreID) {
+            if !usingBuiltIn && !busy { await loadScenarios() }
+        }
+        .onChange(of: builtIn.fallbackCommand) { _, command in
+            guard let command, let device = target.coreID, mirror.mirrorLocation?.coreID == device else { return }
+            builtIn.fallbackCommand = nil
+            preferBuiltIn = false
+            applyXcode(command, device: device, label: "Built-in unavailable. Simulating with Xcode.")
+        }
+        .alert("Download iOS device support?", isPresented: $builtIn.needsDownload) {
+            Button("Cancel", role: .cancel) {}
+            Button("Download & Continue") {
+                if targetAvailable, let endpoint = target.endpoint { builtIn.retryWithDownload(endpoint: endpoint) }
+            }
+        } message: {
+            Text("Tauross will download about 17 MB from the doronz88/DeveloperDiskImage mirror on GitHub, verify the files and request a device-specific signature from Apple. No separate installation is needed.")
+        }
     }
 
     private var sidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Device scenarios").font(.headline)
-                ForEach(scenarios) { scenario in
-                    Button {
-                        apply(.scenario(scenario.name), label: "Started \(scenario.title)")
-                    } label: {
-                        Label(scenario.title, systemImage: "play.circle").frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.plain).disabled(busy)
+                if target.coreID != nil && target.endpoint != nil {
+                    Picker("Connection", selection: $preferBuiltIn) {
+                        Text("Built-in " + (target.endpoint?.label ?? "")).tag(true)
+                        Text("Xcode").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden().disabled(builtIn.running || busy)
                 }
-                if scenarios.isEmpty {
-                    Button("Reload scenarios") { Task { await loadScenarios() } }.disabled(busy)
+                if usingBuiltIn {
+                    Text("Built-in " + (target.endpoint?.label ?? "")).font(.headline)
+                    Text("Requires iOS 17.4 or later. Unlock the device, tap Trust if asked and enable Developer Mode in Privacy & Security.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Sample walks").font(.headline)
+                    ForEach(Self.walks, id: \.0) { name, path in
+                        Button {
+                            results = []
+                            route = true
+                            points = path
+                            speed = 1.4
+                            position = .region(MKCoordinateRegion(center: path[path.count / 2].coordinate,
+                                                                 latitudinalMeters: 1600, longitudinalMeters: 1600))
+                        } label: {
+                            Label(name, systemImage: "figure.walk").frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                    }
+                } else {
+                    Text("Device scenarios").font(.headline)
+                    ForEach(scenarios) { scenario in
+                        Button {
+                            apply(.scenario(scenario.name), label: "Started \(scenario.title)")
+                        } label: {
+                            Label(scenario.title, systemImage: "play.circle").frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain).disabled(busy)
+                    }
+                    if scenarios.isEmpty {
+                        Button("Reload scenarios") { Task { await loadScenarios() } }.disabled(busy)
+                    }
                 }
                 Divider()
                 Text("Places").font(.headline)
@@ -204,15 +315,28 @@ struct LocationView: View {
     }
 
     private func loadScenarios() async {
+        guard let device = target.coreID, mirror.mirrorLocation?.coreID == device else { return }
         busy = true
         defer { busy = false }
         do {
             scenarios = try await LocationCommand.list.run(device: device).availableScenarios ?? []
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func apply(_ command: LocationCommand, label: String) {
+        guard targetAvailable else { return }
+        if usingBuiltIn, let endpoint = target.endpoint {
+            builtIn.apply(command, endpoint: endpoint)
+            return
+        }
+        guard let device = target.coreID else { return }
+        applyXcode(command, device: device, label: label)
+    }
+
+    private func applyXcode(_ command: LocationCommand, device: String, label: String) {
         busy = true
         error = nil
         Task {

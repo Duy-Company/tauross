@@ -17,7 +17,7 @@ Tauross is a lightweight macOS app for mirroring Android devices, iPhones and iP
 - **Android control** — click, drag, scroll, and type from your Mac. Back, Home, and Recent Apps are also available in the Device menu.
 - **Android clipboard** — text copied on Android automatically becomes available to paste on your Mac. Use **⌘V** in the mirror to paste Mac clipboard text on Android, including Unicode; **⌘C**, **⌘X**, and **⌘A** copy, cut, and select all in the Android app. Requires input control.
 - **Android stream settings** — choose resolution, frame rate, and video bitrate; enable input control and stay-awake.
-- **iPhone and iPad** — experimental Wi-Fi and USB control for paired devices running iOS or iPadOS 27+ with Xcode 27.2. USB view-only capture remains available through CoreMediaIO and AVFoundation.
+- **iPhone and iPad** — experimental Wi-Fi and USB control for paired devices running iOS or iPadOS 27+ using the built-in helper or Xcode 27.2. USB view-only capture remains available through CoreMediaIO and AVFoundation.
 - **Location** — run a device scenario, choose a preset, search Apple Maps or create a route with multiple pins.
 - **Separate mirror window** — resize by dragging its edges, keep the correct video aspect ratio, and use the standard macOS window controls.
 - **Multiple devices at once** — each device has its own macOS window, toolbar, input, screenshots, and recording. Mirror windows remain separate even when macOS is set to always open windows as tabs; each has native close, minimize, and zoom controls and its own entry in the app's window list. Clicking Mirror again brings that device's existing window forward, including when minimized. Closing or disconnecting one device leaves the others running.
@@ -26,7 +26,7 @@ Tauross is a lightweight macOS app for mirroring Android devices, iPhones and iP
 - **Video recording** — save H.264 or HEVC video in MP4 or MOV, with separate resolution, frame rate, and bitrate settings for Android and iOS. Android shares one capture between mirroring and recording, at the higher quality requested by either output.
 - **Local capture folder** — screenshots and recordings are saved under `~/tauross/screenshots` and `~/tauross/recordings` by default. Existing `~/.tauross` folders remain in use after updating. Choose another folder in **Settings → Saved Captures → Change Capture Folder…**, or open it from Settings or the Device menu. The selection is remembered; existing captures and recordings already in progress keep their original location.
 - **In-app updates** — check for updates from the Tauross menu, with signed update feeds and downloads powered by Sparkle.
-- **Bundled tools** — Tauross includes ADB, scrcpy-server, Sparkle and the iOS bridge. iOS control and location simulation require Xcode 27.2.
+- **Bundled tools** — Tauross includes ADB, scrcpy-server, Sparkle, the Xcode bridge and a standalone iOS helper for discovery, control and location.
 
 ## Install
 
@@ -48,17 +48,31 @@ For Wi-Fi, use **Tauross → Settings… → Android → Connect over Wi-Fi…**
 
 ### iPhone / iPad
 
-For **Control**, install and launch Xcode 27.2, enable Developer Mode, and pair the unlocked device in Device Hub. Keep the Mac and the device on the same Wi-Fi network or connect via USB. Tauross lists paired devices even without a cable. Select **Wi-Fi · Control** and click **Mirror**. If the transport is still unknown, **Paired · Control** opens the connection on demand. Offline and older devices show their status in the list. Click to tap, hold or drag to swipe, type basic Latin keys, or use **Home**. No camera permission is needed for this stream.
+**Built-in control** is experimental and requires iOS or iPadOS 27 or later. Connect by USB, unlock the device, trust this Mac and enable **Developer Mode**. Select the built-in USB entry and click **Mirror**. Tauross checks the OS version on connection when macOS only supplies an identifier. Both built-in control and location may prompt for device support files as described below.
+
+For **Wi-Fi mirroring on iOS or iPadOS 27 and later**, right-click the cabled device and choose **Enable Wi-Fi for This Device**. This lets the device connect to this Mac wirelessly after you unplug it. Keep both devices on the same network and select the **Wi-Fi** entry when it appears. Discovery depends on macOS listing a network connection for the device.
+
+**Settings → iOS → Connection Provider** defaults to **Automatic**. Tauross tries Built-in first and can use Xcode for the same paired device if initial setup fails. It does not replay an active route or switch a live stream. Select **Built-in** to test without Xcode, or **Xcode** to use only Device Hub for control and location. USB viewing remains available in all three modes.
+
+Click to tap, hold or drag to swipe, type basic Latin keys, or use **Home**. Neither control path requires camera permission.
 
 If CoreDevice reports that the device is locked, Tauross waits for you to unlock it and then reconnects automatically. Click **Cancel** to stop waiting. In **Settings → iOS**, **Show pointer on hover** sends pointer moves to the controlled device. This is on by default and takes effect immediately. CoreDevice negotiates stream quality automatically. The **Video Recording** controls affect saved files only.
 
-For **USB · View only**, connect with a data-capable USB cable, unlock the device, and choose **Trust This Computer**. Allow Tauross access to **Camera** when macOS asks: the iOS screen is exposed as a capture source. Close QuickTime if it is using that source.
+For **View only**, connect with a data-capable USB cable, unlock the device, and choose **Trust This Computer**. Select **View only** beside Mirror if both modes are available. Allow Tauross access to **Camera** when macOS asks for permission to use the iOS screen source. Close QuickTime if it is using that source.
 
 ### Simulate location
 
-Open **Location** from the right toolbar on a paired iOS mirror. A device scenario starts immediately. For a static location, select a city, search for a place or click on the map, then choose **Set Location**. Use **Route** to add points in order, choose a speed and click **Start Route**. The device travels along straight segments. Apple Maps search requires network access.
+Start mirroring and click **Location** in the mirror toolbar. Each Location window controls only its own mirrored device, including in USB view-only mode. If multiple USB sources cannot be identified reliably, Tauross leaves Location unavailable for those sources. On iOS or iPadOS versions earlier than 27, keep the USB cable connected throughout the session.
 
-Simulation affects the device and can outlast the window. Click **Stop** to restore the real location. If disconnected, reconnect and click **Stop** or clear the simulation in Device Hub. The available scenarios and simulation support depend on the device and Xcode.
+**Built-in USB or Wi-Fi** is experimental and targets iOS and iPadOS 17.4 or later. Connect a USB data cable, unlock the device, tap **Trust** if prompted and enable **Developer Mode** in **Settings → Privacy & Security**. If the switch is hidden, try setting a location first, then check Settings again. Follow the device’s restart and confirmation prompts. No separate Xcode, Go, Python, command-line tools or background service installation is required.
+
+When necessary, Tauross asks before downloading about 17 MB of developer support files from the [DeveloperDiskImage mirror](https://github.com/doronz88/DeveloperDiskImage). It verifies the pinned SHA-256 hashes, caches the files on the Mac and can request a device-specific signature from Apple. This requires Internet access. Support depends on the device and Apple's image compatibility. Keep the selected connection active and the Location window open. Select a sample walk to preview it, then click **Start Route**. Click **Stop** to restore the real location. Closing the window also requests a stop.
+
+**Xcode** remains available on devices paired in Device Hub, including over Wi-Fi. For iOS 17.0–17.3 use the Xcode option. When both options are available, choose the connection at the top of the sidebar. An Xcode device scenario starts immediately.
+
+For a static location, select a city, search for a place or click on the map, then choose **Set Location**. Use **Route** to add points in order, choose a speed and click **Start Route**. The device travels along straight segments. Apple Maps search requires network access.
+
+Simulation affects the whole device. An Xcode simulation or interrupted built-in session may outlast the window. Reconnect and click **Stop** using the same connection, or clear an Xcode simulation in Device Hub.
 
 ## Controls
 
@@ -87,7 +101,7 @@ Recording settings are saved separately for each platform and apply to the next 
 ## Current limitations
 
 - One mirror window per source; there is no fixed app limit on the number of devices mirrored simultaneously.
-- The experimental CoreDevice stream and input rely on undocumented Apple interfaces. They still need physical-device validation and may break across Xcode or OS updates. Use the separate USB view-only entry if unavailable. Earlier iOS versions support USB viewing only.
+- The experimental CoreDevice stream and input rely on undocumented Apple interfaces. They still need physical-device validation and may break across Xcode or OS updates. Use **View only** over USB if unavailable. On earlier iOS versions mirroring is USB view-only. Location is independent of remote control.
 - iOS input covers single-touch gestures and basic US keyboard keys. Multi-touch and input method composition are unsupported.
 - Audio forwarding and recording audio are not included.
 - Android keyboard text input has limitations with complex Unicode and input methods; use clipboard paste for Unicode text. Clipboard sharing supports text, not images or files. Paste and injected copy/cut require Android 7 or later and an app that supports those actions. Mac clipboard text is sent when you paste in the mirror; Android clipboard changes sync automatically while mirroring.
@@ -95,7 +109,7 @@ Recording settings are saved separately for each platform and apply to the next 
 
 ## Build from source
 
-Requires **Xcode 16 or later** with Swift 6. Open `Tauross.xcodeproj` and select the **Tauross** scheme. Xcode resolves the pinned Sparkle package; end users receive the embedded framework.
+Requires **Xcode 16 or later** with Swift 6. Open `Tauross.xcodeproj` and select the **Tauross** scheme. Xcode resolves the pinned Sparkle package. The first build or test downloads a checksum-pinned Go toolchain and modules into the ignored workspace build cache. The resulting app contains the compiled universal helper and licenses.
 
 ```sh
 ./Scripts/build.sh Release

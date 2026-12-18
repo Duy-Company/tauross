@@ -45,6 +45,23 @@ enum IOSFrameReader {
         return data
     }
 
+    static func builtInStream(_ file: FileHandle, to surface: VideoSurface) throws {
+        let decoder = H264Decoder(surface: surface)
+        let start = DispatchTime.now().uptimeNanoseconds
+        var previousConfig: Data?
+        while let data = try read(file) {
+            guard data.count > 5, let flags = data.first, flags <= 3 else {
+                throw TaurossError.message("Invalid built-in video packet.")
+            }
+            let config = flags & 1 != 0
+            if config && data == previousConfig { continue }
+            if config { previousConfig = data }
+            surface.addBytes(data.count)
+            try decoder.consume(Data(data.dropFirst()), pts: (DispatchTime.now().uptimeNanoseconds - start) / 1000,
+                                config: config, hevc: flags & 2 != 0)
+        }
+    }
+
     static func stream(_ file: FileHandle, to surface: VideoSurface) throws {
         let context = CIContext(options: [.cacheIntermediates: false])
         while let data = try read(file) {
@@ -135,15 +152,62 @@ final class IOSRemoteSession {
     private var task: Task<Void, Never>?
     private var bridge: IOSBridge?
 
-    func start(device: String, surface: VideoSurface, onWaiting: @escaping (Bool) -> Void,
+    func start(device initialDevice: String, endpoint initialEndpoint: IOSDeviceEndpoint? = nil, surface: VideoSurface,
+               fallback: @escaping () -> String? = { nil }, onLegacyUSB: (() async -> Void)? = nil,
+               onWaiting: @escaping (Bool) -> Void,
                onFailure: @escaping @Sendable (String) -> Void) {
         task = Task {
             do {
-                try await Self.mirror(isLocked: { await DeviceControl.isLocked(device) }, onWaiting: onWaiting) { ready in
-                    let connection = IOSBridge()
-                    self.bridge = connection
-                    defer { connection.stop(); self.bridge = nil }
-                    try await connection.run(device: device, surface: surface, ready: ready)
+                var device = initialDevice
+                var endpoint = initialEndpoint
+                var allowDownload = false
+                var receivedVideo = false
+                try await Self.mirror(isLocked: {
+                    if endpoint != nil { return nil }
+                    return await DeviceControl.isLocked(device)
+                }, onWaiting: onWaiting) { ready in
+                    while true {
+                        try Task.checkCancellation()
+                        let connection = IOSBridge()
+                        self.bridge = connection
+                        defer { connection.stop(); self.bridge = nil }
+                        guard let selected = endpoint else {
+                            try await connection.run(device: device, surface: surface, ready: ready)
+                            return
+                        }
+                        do {
+                            try await connection.runBuiltIn(selected, download: allowDownload, surface: surface) {
+                                receivedVideo = true
+                                ready()
+                            }
+                            return
+                        } catch is IOSBridge.LegacyDevice {
+                            try Task.checkCancellation()
+                            guard selected.wired, let onLegacyUSB else {
+                                throw TaurossError.message("Control requires iOS 27 or later. Connect by USB to view the screen.")
+                            }
+                            await onLegacyUSB()
+                            return
+                        } catch is IOSBridge.DownloadRequired {
+                            try Task.checkCancellation()
+                            guard !allowDownload else { throw TaurossError.message("Device support is still unavailable.") }
+                            let alert = NSAlert()
+                            alert.messageText = "Download iOS device support?"
+                            alert.informativeText = "Tauross will verify about 17 MB from the doronz88/DeveloperDiskImage mirror on GitHub and request a device-specific signature from Apple."
+                            alert.addButton(withTitle: "Download & Continue")
+                            alert.addButton(withTitle: "Cancel")
+                            guard alert.runModal() == .alertFirstButtonReturn else {
+                                throw TaurossError.message("Device support download cancelled.")
+                            }
+                            allowDownload = true
+                        } catch {
+                            try Task.checkCancellation()
+                            guard Self.canRetrySetup(error, receivedVideo: receivedVideo || surface.metrics().1 > 0),
+                                  let coreID = fallback() else { throw error }
+                            device = coreID
+                            endpoint = nil
+                        }
+                    }
                 }
             } catch {
                 if !Task.isCancelled { onFailure(error.localizedDescription) }
@@ -151,9 +215,13 @@ final class IOSRemoteSession {
         }
     }
 
+    static func canRetrySetup(_ error: Error, receivedVideo: Bool) -> Bool {
+        !receivedVideo && !(error is DeviceControl.DeviceLocked) && !(error is CancellationError)
+    }
+
     static func mirror(isLocked: () async -> Bool?, onWaiting: @escaping (Bool) -> Void,
                        pause: () async throws -> Void = { try await Task.sleep(for: .seconds(2)) },
-                       stream: (_ ready: () -> Void) async throws -> Void) async throws {
+                       stream: (_ ready: @escaping () -> Void) async throws -> Void) async throws {
         var waiting = false
         while true {
             try Task.checkCancellation()
@@ -196,6 +264,43 @@ private final class IOSBridge {
     private var touchStarted: Date?
 
     private var lockedDuringStream = false
+    private var builtIn = false
+    struct LegacyDevice: Error {}
+    struct DownloadRequired: Error {}
+
+    func runBuiltIn(_ endpoint: IOSDeviceEndpoint, download: Bool, surface: VideoSurface, ready: @escaping () -> Void) async throws {
+        builtIn = true
+        let output = Pipe(), errors = Pipe()
+        process.executableURL = BuiltInIOS.executable
+        process.arguments = ["mirror", endpoint.id, endpoint.transport, download ? "download" : "cached"]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try process.run()
+        let diagnostics = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
+        let firstFrame = Task {
+            while !Task.isCancelled {
+                if surface.metrics().1 > 0 { ready(); return }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+        }
+        defer { firstFrame.cancel() }
+        try await Task.detached(priority: .userInitiated) {
+            try IOSFrameReader.builtInStream(output.fileHandleForReading, to: surface)
+        }.value
+        let details = await diagnostics.value
+        let code = await Task.detached { [process] in
+            process.waitUntilExit()
+            return process.terminationReason == .exit ? process.terminationStatus : -1
+        }.value
+        try Task.checkCancellation()
+        if code == 10 { throw DeviceControl.DeviceLocked() }
+        if code == 11 { throw DownloadRequired() }
+        if code == 12 { throw LegacyDevice() }
+        let last = String(decoding: details.suffix(1024), as: UTF8.self).split(separator: "\n").last
+        throw TaurossError.message(last.map(String.init) ?? "Built-in mirroring ended. Reconnect and try again.")
+    }
 
     func run(device: String, surface: VideoSurface, ready: () -> Void) async throws {
         let display = try await DeviceControl.run(["device", "info", "displays", "--device", device])
@@ -300,7 +405,13 @@ private final class IOSBridge {
 
     func stop() {
         heldTouch?.cancel()
-        if process.isRunning { process.terminate() }
+        if builtIn, process.isRunning {
+            // EOF lets the helper stop the device's media stream before closing the tunnel.
+            try? input.fileHandleForWriting.close()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4) { [process] in
+                if process.isRunning { process.terminate() }
+            }
+        } else if process.isRunning { process.terminate() }
         if lease.isRunning { lease.terminate() }
     }
 }

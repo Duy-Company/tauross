@@ -30,6 +30,13 @@ obj('ios-bridge', f'''isa = PBXShellScriptBuildPhase; name = "Build iOS Bridge";
     inputPaths = ("$(SRCROOT)/Helpers/IOSBridge.m","$(SRCROOT)/Scripts/build-ios-bridge.sh");
     outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/TaurossIOSBridge");
     shellPath = /bin/zsh; shellScript = {quote(bridge_script)}; runOnlyForDeploymentPostprocessing = 0;''')
+location_script = '"$SRCROOT/Scripts/build-location.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"'
+location_inputs = ['Scripts/build-location.sh', 'Helpers/Location/go.mod', 'Helpers/Location/go.sum']
+location_inputs += [p.relative_to(root).as_posix() for p in sorted((root / 'Helpers/Location').glob('*.go')) if not p.name.endswith('_test.go')]
+obj('location', f'''isa = PBXShellScriptBuildPhase; name = "Build iOS Device Helper"; buildActionMask = 2147483647;
+    inputPaths = ({",".join(quote("$(SRCROOT)/" + path) for path in location_inputs)});
+    outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/TaurossLocation","$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/TaurossLocation-LICENSES.txt");
+    shellPath = /bin/bash; shellScript = {quote(location_script)}; runOnlyForDeploymentPostprocessing = 0;''')
 obj('resource-phase', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({ident("resources-build")}); runOnlyForDeploymentPostprocessing = 0;')
 obj('sparkle-package', 'isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = { kind = exactVersion; version = 2.10.1; };')
 obj('sparkle-product', f'isa = XCSwiftPackageProductDependency; package = {ident("sparkle-package")}; productName = Sparkle;')
@@ -54,7 +61,7 @@ for scope in ['project', 'target']:
 obj('target', f'''isa = PBXNativeTarget; name = Tauross; productName = Tauross;
     productType = "com.apple.product-type.application"; productReference = {ident("product")};
     buildConfigurationList = {ident("target-configs")};
-    buildPhases = ({ident("sources")},{ident("framework-phase")},{ident("resource-phase")},{ident("ios-bridge")});
+    buildPhases = ({ident("sources")},{ident("framework-phase")},{ident("resource-phase")},{ident("ios-bridge")},{ident("location")});
     packageProductDependencies = ({ident("sparkle-product")});
     buildRules = (); dependencies = ();''')
 obj('project', f'''isa = PBXProject; attributes = {{ LastUpgradeCheck = 2630; }};

@@ -8,7 +8,8 @@ struct ContentView: View {
             HStack {
                 Text("Devices").font(.system(size: 20, weight: .semibold))
                 Spacer()
-                if model.isRefreshing { ProgressView().controlSize(.small) }
+                if model.settingUpWiFi { Text("Setting up Wi-Fi…").font(.caption) }
+                if model.isRefreshing && model.devices.isEmpty { ProgressView().controlSize(.small) }
                 Button { Task { await model.refresh() } } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .medium))
                 }.buttonStyle(.plain).foregroundStyle(Moss.muted)
@@ -23,7 +24,7 @@ struct ContentView: View {
                                 .foregroundStyle(Moss.muted).padding(.horizontal, 8)
                             let devices = model.devices.filter { $0.platform == platform }
                             if platform == .ios, let issue = model.iosDiscoveryIssue {
-                                Text("Wi-Fi discovery: " + issue)
+                                Text(issue)
                                     .font(.system(size: 12)).foregroundStyle(Moss.muted)
                                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
                             } else if devices.isEmpty {
@@ -34,6 +35,14 @@ struct ContentView: View {
                             ForEach(devices) { device in
                                 Button { model.select(device) } label: { deviceRow(device) }
                                     .buttonStyle(.plain)
+                                    .contextMenu {
+                                        if device.usesIOSControl, device.locationEndpoint?.wired == true {
+                                            Button("Enable Wi-Fi for This Device") {
+                                                Task { await model.enableDeviceWiFi(device) }
+                                            }
+                                            .disabled(model.settingUpWiFi)
+                                        }
+                                    }
                                     .accessibilityAddTraits(model.selectedID == device.id ? .isSelected : [])
                             }
                         }
@@ -50,6 +59,13 @@ struct ContentView: View {
                     Text(device.stateLabel).font(.system(size: 11)).foregroundStyle(Moss.muted).lineLimit(2)
                 }
                 Spacer()
+                if let device = model.selectedDevice, device.platform == .ios {
+                    if device.offersUSBViewOnly && model.sessions[device.id] == nil {
+                        Button("View only") { Task { await model.connect(viewOnly: true) } }
+                            .buttonStyle(MossButton())
+                            .help("Mirror over USB without control")
+                    }
+                }
                 Button("Mirror") { Task { await model.connect() } }
                     .buttonStyle(MossButton(primary: true))
                     .keyboardShortcut(.return, modifiers: [])

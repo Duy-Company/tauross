@@ -4,6 +4,7 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var platform: DevicePlatform = .android
     @AppStorage(IOSInput.hoverPreferenceKey) private var hoverEnabled = true
+    @AppStorage(IOSProvider.preference) private var provider = IOSProvider.automatic
     @State private var showWiFi = false
     @State private var windowProbe = NSView(frame: .zero)
 
@@ -36,8 +37,13 @@ struct SettingsView: View {
                     }
                 } else {
                     Section("Connection") {
-                        LabeledContent("iOS 27+ with Xcode 27.2", value: "Wi-Fi or USB · Control")
-                        LabeledContent("Stream quality", value: "Automatic (CoreDevice)")
+                        LabeledContent("iOS 27+", value: "Wi-Fi or USB · Control")
+                        Picker("Connection Provider", selection: $provider) {
+                            ForEach(IOSProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .help("Automatic tries Built-in first and uses Xcode if setup fails.")
+                        .onChange(of: provider) { Task { await model.refresh(silent: true) } }
+                        LabeledContent("Stream quality", value: "Automatic")
                         Toggle("Show pointer on hover", isOn: $hoverEnabled)
                         LabeledContent("USB capture", value: "View only")
                     }

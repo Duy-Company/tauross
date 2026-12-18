@@ -9,6 +9,7 @@ APP='build/DerivedData/Build/Products/Release/Tauross.app'
 # Xcode 27.2's lipo accepts a single architecture per verification.
 for arch in arm64 x86_64; do
   lipo "$APP/Contents/MacOS/Tauross" -verify_arch "$arch"
+  lipo "$APP/Contents/Helpers/TaurossLocation" -verify_arch "$arch"
   lipo "$APP/Contents/Helpers/TaurossIOSBridge" -verify_arch "$arch"
   lipo "$APP/Contents/Resources/Resources/Tools/adb" -verify_arch "$arch"
 done

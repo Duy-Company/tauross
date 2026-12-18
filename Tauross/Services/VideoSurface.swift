@@ -52,39 +52,59 @@ final class VideoSurface: @unchecked Sendable {
     }
 }
 
-/// Owned exclusively by the Android stream queue. VideoToolbox handles H.264 decoding.
+/// Owned by one stream queue. The iOS display can select AVC or HEVC.
 final class H264Decoder {
     private var format: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
     private let surface: VideoSurface
+    private var vps: Data?
     private var sps: Data?
     private var pps: Data?
 
     init(surface: VideoSurface) { self.surface = surface }
     deinit { if let session { VTDecompressionSessionInvalidate(session) } }
 
-    func consume(_ packet: Data, pts: UInt64, config: Bool) throws {
+    func consume(_ packet: Data, pts: UInt64, config: Bool, hevc: Bool = false) throws {
         let units = H264AnnexB.units(packet)
         if config {
             for unit in units {
-                switch (unit.first ?? 0) & 0x1f {
-                case 7: sps = unit
-                case 8: pps = unit
-                default: break
+                let first = unit.first ?? 0
+                if hevc {
+                    switch (first >> 1) & 63 {
+                    case 32: vps = unit
+                    case 33: sps = unit
+                    case 34: pps = unit
+                    default: break
+                    }
+                } else {
+                    switch first & 0x1f {
+                    case 7: sps = unit
+                    case 8: pps = unit
+                    default: break
+                    }
                 }
             }
-            guard let sps, let pps else { return }
+            guard let sps, let pps, !hevc || vps != nil else { return }
             if let session { VTDecompressionSessionInvalidate(session); self.session = nil }
             let status = sps.withUnsafeBytes { s in
                 pps.withUnsafeBytes { p in
                     let pointers = [s.bindMemory(to: UInt8.self).baseAddress!, p.bindMemory(to: UInt8.self).baseAddress!]
+                    if hevc, let vps {
+                        return vps.withUnsafeBytes { v in
+                            let sets = [v.bindMemory(to: UInt8.self).baseAddress!] + pointers
+                            return CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: kCFAllocatorDefault,
+                                parameterSetCount: 3, parameterSetPointers: sets,
+                                parameterSetSizes: [vps.count, sps.count, pps.count], nalUnitHeaderLength: 4,
+                                extensions: nil, formatDescriptionOut: &format)
+                        }
+                    }
                     let sizes = [sps.count, pps.count]
                     return CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault,
                         parameterSetCount: 2, parameterSetPointers: pointers, parameterSetSizes: sizes,
                         nalUnitHeaderLength: 4, formatDescriptionOut: &format)
                 }
             }
-            guard status == noErr, let format else { throw TaurossError.message("Unable to read the H.264 configuration (\(status)).") }
+            guard status == noErr, let format else { throw TaurossError.message("Unable to read the video configuration (\(status)).") }
             let attributes = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
                               kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
             let result = VTDecompressionSessionCreate(allocator: kCFAllocatorDefault, formatDescription: format,
@@ -114,6 +134,6 @@ final class H264Decoder {
         status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { [surface] status, _, image, _, _ in
             if status == noErr, let image { surface.publish(image, sourceTime: Double(pts) / 1_000_000) }
         }
-        guard status == noErr else { throw TaurossError.message("H.264 decoding failed (\(status)).") }
+        guard status == noErr else { throw TaurossError.message("Video decoding failed (\(status)).") }
     }
 }

@@ -53,7 +53,10 @@ def main():
             if key.startswith('SU') or key in ['CFBundleVersion', 'CFBundleShortVersionString', 'TaurossUpdatesEnabled']:
                 assert bundled.get(key) == info[key], f'Packaged metadata mismatch: {key}'
         assert os.access(args.app / 'Contents/Helpers/TaurossIOSBridge', os.X_OK), 'Missing executable iOS bridge'
-        for relative in ['Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle',
+        assert os.access(args.app / 'Contents/Helpers/TaurossLocation', os.X_OK), 'Missing built-in iOS helper'
+        for relative in ['Contents/Resources/TaurossLocation-LICENSES.txt',
+                         'Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle',
+                         'Contents/Resources/Resources/Licenses/Pinky-LICENSE',
                          'Contents/Resources/Resources/Licenses/ipb-LICENSE',
                          'Contents/Resources/Resources/Licenses/iphone-use-LICENSE',
                          'Contents/Resources/Resources/Tools/adb', 'Contents/Resources/Resources/Tools/scrcpy-server',

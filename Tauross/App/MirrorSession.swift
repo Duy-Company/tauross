@@ -11,7 +11,25 @@ protocol MirrorWindowPresenting: AnyObject {
 @MainActor
 final class MirrorSession: ObservableObject, Identifiable {
     let id = UUID()
-    let device: MirrorDevice
+    @Published private(set) var device: MirrorDevice
+
+    // Discovery can finish while the USB mirror is already on screen.
+    // Refresh the available services without switching an active stream.
+    func refreshLocation(from row: MirrorDevice) {
+        guard device.platform == .ios, row.platform == .ios, row.id == device.id,
+              device.locationTarget != row.locationTarget || device.fallbackCoreID != row.fallbackCoreID ||
+                device.usbScreenID != row.usbScreenID else { return }
+        var next = device
+        if let screenID = row.usbScreenID {
+            next.usbScreenID = screenID
+            ios?.resolveScreen(screenID)
+        }
+        next.coreDeviceID = row.coreDeviceID
+        next.locationEndpoint = row.locationEndpoint
+        next.fallbackCoreID = row.fallbackCoreID
+        device = next
+    }
+
     @Published private(set) var isConnecting = false
     @Published private(set) var isWaitingForUnlock = false
     @Published private(set) var isStreaming = false
@@ -55,10 +73,15 @@ final class MirrorSession: ObservableObject, Identifiable {
         self.captureDestination = captureDestination
     }
 
+    var mirrorLocation: LocationTarget? {
+        guard isStreaming, !isWaitingForUnlock else { return nil }
+        return device.locationTarget
+    }
+
     var hasSession: Bool { isConnecting || isStreaming }
     var hasRecording: Bool { recorder != nil }
     private var activeDevice: MirrorDevice? { hasSession ? device : nil }
-    var canControlIOS: Bool { isStreaming && device.usesCoreDevice }
+    var canControlIOS: Bool { isStreaming && device.usesIOSControl }
     var canControl: Bool { isStreaming && device.platform == .android && activeOptions.control }
 
     func start() {
@@ -82,20 +105,51 @@ final class MirrorSession: ObservableObject, Identifiable {
                 androidCaptureOptions = activeOptions
                 let capture = AndroidSession(surface: surface, onClipboard: clipboardReceiver(for: token), onFailure: failure)
                 android = capture; capture.start(device: device, options: activeOptions)
-            } else if device.usesCoreDevice, let id = device.coreDeviceID {
+            } else if device.usesIOSControl, let id = device.builtInEndpoint?.id ?? device.coreDeviceID {
                 let capture = IOSRemoteSession()
                 remote = capture
-                capture.start(device: id, surface: surface, onWaiting: { [weak self] waiting in
+                capture.start(device: id, endpoint: device.builtInEndpoint, surface: surface, fallback: { [weak self] in
+                    guard let self, self.generation == token, let id = self.device.fallbackCoreID else { return nil }
+                    self.notice = "Built-in connection failed. Trying Xcode…"
+                    self.connectingSince = Date()
+                    return id
+                }, onLegacyUSB: { [weak self] in
+                    guard let self, self.generation == token else { return }
+                    guard await self.prepareUSBViewing(), self.generation == token else {
+                        failure("USB viewing requires a connected screen source and Camera access in System Settings.")
+                        return
+                    }
+                    self.setWaitingForUnlock(false)
+                    self.connectingSince = Date()
+                    self.notice = "This iOS version supports USB viewing only."
+                    let source = IOSCaptureService(surface: self.surface)
+                    self.ios = source
+                    source.start(id: self.device.usbScreenID ?? self.device.id, onFailure: failure)
+                }, onWaiting: { [weak self] waiting in
                     guard let self, self.generation == token else { return }
                     self.setWaitingForUnlock(waiting)
                 }, onFailure: failure)
             } else {
                 let capture = IOSCaptureService(surface: surface)
-                ios = capture; capture.start(id: device.id, onFailure: failure)
+                ios = capture; capture.start(id: device.usbScreenID ?? device.id, onFailure: failure)
             }
         }
         updateMetrics()
         showMirror()
+    }
+
+    // A Mac without Xcode first learns the OS version from the selected device.
+    func prepareUSBViewing() async -> Bool {
+        let token = generation
+        guard device.offersUSBViewOnly, device.builtInEndpoint?.wired == true,
+              let owner, await owner.requestIOSAccess(), token == generation,
+              let row = owner.devices.first(where: { $0.id == device.id && $0.platform == .ios }),
+              row.offersUSBViewOnly || !row.usesIOSControl else { return false }
+        var next = device
+        next.builtInEndpoint = nil
+        next.fallbackCoreID = nil
+        device = next
+        return true
     }
 
     func showMirror() {
@@ -109,6 +163,7 @@ final class MirrorSession: ObservableObject, Identifiable {
     func close() { owner?.close(self) }
 
     func stop() {
+        LocationWindows.shared.close(for: id)
         stopRecording()
         generation = UUID()
         android?.stop(); android = nil
@@ -127,7 +182,7 @@ final class MirrorSession: ObservableObject, Identifiable {
     }
 
     func setWaitingForUnlock(_ waiting: Bool) {
-        guard device.usesCoreDevice, hasSession, isWaitingForUnlock != waiting else { return }
+        guard device.usesIOSControl, hasSession, isWaitingForUnlock != waiting else { return }
         isWaitingForUnlock = waiting
         isConnecting = true
         isStreaming = false
@@ -145,8 +200,8 @@ final class MirrorSession: ObservableObject, Identifiable {
             fps = Double(count - lastFrameCount) / max(Date().timeIntervalSince(lastMetricDate), 0.01)
             lastFrameCount = count; lastMetricDate = Date(); mbps = rate
             isConnecting = false; isStreaming = true; connectingSince = nil
-        } else if let connectingSince, Date().timeIntervalSince(connectingSince) > 25 {
-            fail("No video received after 25 seconds. Unlock the device, check connection permissions, and close other apps using the capture source.")
+        } else if let connectingSince, Date().timeIntervalSince(connectingSince) > (device.builtInEndpoint == nil ? 25 : 165) {
+            fail("Timed out waiting for video. Unlock the device, check connection permissions, and close other apps using the capture source.")
         }
     }
 

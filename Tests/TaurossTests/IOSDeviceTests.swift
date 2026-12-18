@@ -136,6 +136,270 @@ final class IOSDeviceTests: XCTestCase {
         XCTAssertFalse(session.canControlIOS)
     }
 
+    @MainActor
+    func testOpaqueMacScreenAndWiredIOS17ProduceOneMirrorWithLocation() async throws {
+        let phone = try fixture(version: "17.6", transport: "wired")
+        let cable = IOSDeviceEndpoint(id: "usb-id", transport: "USB")
+        let screen = MirrorDevice(id: UUID().uuidString, name: "Phone", platform: .ios, connection: "USB", state: "device")
+        let model = AppModel(sessionFactory: { owner, device, options in
+            MirrorSession(owner: owner, device: device, options: options, windowFactory: { _ in StubWindow() },
+                          captureStarter: { _, _ in })
+        }, requestIOSAccess: { true })
+        defer { model.stopAll() }
+        await model.refreshIOS(usb: [screen], endpoints: [cable]) { [phone] }
+        XCTAssertEqual(model.devices.count, 1)
+        let row = try XCTUnwrap(model.selectedDevice)
+        XCTAssertEqual(row.connection, "USB · View only")
+        XCTAssertEqual(row.usbScreenID, screen.id)
+        await model.connect()
+        let session = try XCTUnwrap(model.sessions[row.id])
+        XCTAssertNil(session.mirrorLocation)
+        try publishTestFrame(to: session.surface)
+        session.updateMetrics()
+        XCTAssertEqual(session.mirrorLocation, LocationTarget(coreID: phone.identifier, endpoint: cable))
+        let other = MirrorDevice(id: "other", name: "Phone", platform: .ios, connection: "USB", state: "device",
+                                 coreDeviceID: "other-core", locationEndpoint: .init(id: "other", transport: "USB"))
+        model.updateDevices([row, other])
+        model.select(other)
+        await model.connect()
+        let second = try XCTUnwrap(model.sessions[other.id])
+        try publishTestFrame(to: second.surface)
+        second.updateMetrics()
+        XCTAssertEqual(second.mirrorLocation, other.locationTarget)
+        XCTAssertEqual(session.mirrorLocation?.endpoint, cable)
+        session.close()
+        XCTAssertNil(session.mirrorLocation)
+        XCTAssertEqual(second.mirrorLocation, other.locationTarget)
+    }
+
+    func testOpaqueUSBSourceIgnoresWirelessPeersAndAmbiguousIDs() throws {
+        let screen = MirrorDevice(id: UUID().uuidString, name: "Phone", platform: .ios, connection: "USB", state: "device")
+        let wifi = IOSDeviceEndpoint(id: "peer", transport: "Network")
+        let cable = IOSDeviceEndpoint(id: "usb-id", transport: "USB")
+        let other = IOSDeviceEndpoint(id: "second", transport: "USB")
+        let known = BuiltInIOS.bindScreens([screen], endpoints: [wifi, cable], developers: [], previous: [])
+        XCTAssertEqual(known.first?.id, cable.id)
+        XCTAssertEqual(known.first?.usbScreenID, screen.id)
+        XCTAssertEqual(BuiltInIOS.bindScreens([screen], endpoints: [wifi], developers: [], previous: []), [screen])
+        XCTAssertEqual(BuiltInIOS.bindScreens([screen], endpoints: [cable, other], developers: [], previous: []), [screen])
+        XCTAssertEqual(BuiltInIOS.bindScreens([screen], endpoints: [other, cable], developers: [], previous: known), known)
+        XCTAssertEqual(BuiltInIOS.bindScreens([screen], endpoints: [other], developers: [], previous: known), [screen])
+        let core = try fixture(version: "17.4", transport: "wired")
+        let xcode = BuiltInIOS.bindScreens([screen], endpoints: [], developers: [core], previous: [])
+        XCTAssertEqual(xcode.first?.id, cable.id)
+        XCTAssertEqual(DeveloperDevice.combine([core], usb: xcode).count, 1)
+    }
+
+    @MainActor
+    func testTwoUnidentifiedScreensDoNotDuplicateOrGuessLocation() async throws {
+        let phone = try fixture(version: "17.6", transport: "wired")
+        let json = #"{"identifier":"other","hardwareProperties":{"reality":"physical","deviceType":"iPhone","udid":"other-usb"},"deviceProperties":{"name":"Phone","osVersionNumber":"17.5"},"connectionProperties":{"pairingState":"paired","transportType":"wired"}}"#
+        let other = try JSONDecoder().decode(DeveloperDevice.self, from: Data(json.utf8))
+        let screens = (0..<2).map { _ in
+            MirrorDevice(id: UUID().uuidString, name: "Phone", platform: .ios, connection: "USB", state: "device")
+        }
+        let cables = ["usb-id", "other-usb"].map { IOSDeviceEndpoint(id: $0, transport: "USB") }
+        let model = AppModel()
+        await model.refreshIOS(usb: screens, endpoints: cables) { [phone, other] }
+        XCTAssertEqual(model.devices.map(\.id), screens.map(\.id))
+        XCTAssertTrue(model.devices.allSatisfy { $0.isReady && $0.locationTarget == nil })
+    }
+
+    @MainActor
+    func testWiredIOS17BeforeCameraAccessAndDelayedScreen() async throws {
+        let phone = try fixture(version: "17.6.1", transport: "wired")
+        let cable = IOSDeviceEndpoint(id: "usb-id", transport: "USB")
+        var cameraRequests = 0
+        let model = AppModel(sessionFactory: { owner, device, options in
+            MirrorSession(owner: owner, device: device, options: options, windowFactory: { _ in StubWindow() },
+                          captureStarter: { _, _ in })
+        }, requestIOSAccess: { cameraRequests += 1; return true })
+        defer { model.stopAll() }
+        await model.refreshIOS(usb: [], endpoints: [cable]) { [phone] }
+        let row = try XCTUnwrap(model.selectedDevice)
+        XCTAssertEqual(row.connection, "USB · View only")
+        XCTAssertTrue(row.isReady)
+        XCTAssertFalse(row.usesIOSControl)
+        XCTAssertEqual(row.locationTarget, LocationTarget(coreID: "core-id", endpoint: cable))
+        await model.connect()
+        let session = try XCTUnwrap(model.sessions[row.id])
+        XCTAssertEqual(cameraRequests, 1)
+        let screen = MirrorDevice(id: "USB-ID", name: "Phone", platform: .ios, connection: "USB", state: "device")
+        await model.refreshIOS(usb: [screen], endpoints: [cable]) { [phone] }
+        XCTAssertEqual(model.devices.count, 1)
+        XCTAssertEqual(model.selectedID, row.id)
+        XCTAssertTrue(model.sessions[row.id] === session)
+        try publishTestFrame(to: session.surface)
+        session.updateMetrics()
+        XCTAssertTrue(session.isStreaming)
+        XCTAssertFalse(session.canControlIOS)
+    }
+
+    func testUSBOnlyWhenWiredAndNoCameraInventory() throws {
+        let cable = IOSDeviceEndpoint(id: "usb-id", transport: "USB")
+        let network = IOSDeviceEndpoint(id: "usb-id", transport: "Network")
+        let phone = try fixture(version: "17.4", transport: "localNetwork")
+        let rows = DeveloperDevice.combine([phone], usb: [])
+        let wired = BuiltInIOS.combine(rows, endpoints: [network, cable], developers: [phone])
+        XCTAssertEqual(wired.count, 1)
+        XCTAssertTrue(wired[0].isReady)
+        XCTAssertFalse(wired[0].usesIOSControl)
+        XCTAssertEqual(wired[0].locationEndpoint, cable)
+        let wifi = BuiltInIOS.combine(rows, endpoints: [network], developers: [phone])
+        XCTAssertFalse(wifi[0].isReady)
+        let standalone = BuiltInIOS.combine([], endpoints: [cable], developers: [])
+        XCTAssertTrue(standalone[0].offersUSBViewOnly)
+        XCTAssertEqual(standalone[0].id, cable.id)
+        let xcode = DeveloperDevice.combine([try fixture(version: "17.4", transport: "wired")], usb: [])
+        XCTAssertTrue(xcode[0].isReady)
+        XCTAssertFalse(xcode[0].usesIOSControl)
+    }
+
+    @MainActor
+    func testLocationArrivesAfterIOS17USBMirrorStarts() async throws {
+        let usb = MirrorDevice(id: "USB-ID", name: "Phone", platform: .ios, connection: "USB", state: "device")
+        let model = AppModel(sessionFactory: { owner, device, options in
+            MirrorSession(owner: owner, device: device, options: options, windowFactory: { _ in StubWindow() },
+                          captureStarter: { _, _ in })
+        }, requestIOSAccess: { true })
+        defer { model.stopAll() }
+        await model.refreshIOS(usb: [usb]) { [] }
+        await model.connect()
+        let session = try XCTUnwrap(model.sessions[usb.id])
+        try publishTestFrame(to: session.surface)
+        session.updateMetrics()
+        XCTAssertNil(session.device.locationTarget)
+        await model.refreshIOS(usb: [usb]) { [try self.fixture(version: "17.2", transport: "wired")] }
+        XCTAssertEqual(session.device.locationTarget, LocationTarget(coreID: "core-id", endpoint: nil))
+        let cable = IOSDeviceEndpoint(id: "usb-id", transport: "USB")
+        await model.refreshIOS(usb: [usb], endpoints: [cable]) { [] }
+        XCTAssertEqual(session.device.locationTarget, LocationTarget(coreID: nil, endpoint: cable))
+        XCTAssertTrue(model.sessions[usb.id] === session)
+        XCTAssertTrue(session.isStreaming)
+        XCTAssertFalse(session.canControlIOS)
+    }
+
+    func testModernAndLegacyIDsDoNotMatchByName() throws {
+        let json = """
+        {"identifier":"core-id","properties":{"hardware":{"reality":"physical","deviceType":"iPhone"}},
+         "hardwareProperties":{"udid":"00008110-00123456ABCDEF01"},"deviceProperties":{"name":"Phone","osVersionNumber":"17.6"},
+         "connectionProperties":{"pairingState":"paired","transportType":"wired"}}
+        """
+        let phone = try JSONDecoder().decode(DeveloperDevice.self, from: Data(json.utf8))
+        let usb = ["0000811000123456abcdef01", "unrelated"].map {
+            MirrorDevice(id: $0, name: "Phone", platform: .ios, connection: "USB", state: "device")
+        }
+        let rows = DeveloperDevice.combine([phone], usb: usb)
+        XCTAssertEqual(rows.map(\.coreDeviceID), ["core-id", nil])
+        XCTAssertFalse(IOSIdentifier.matches("usb-id", "usbid"))
+        let merged = BuiltInIOS.combine(rows, endpoints: [.init(id: "00008110-00123456ABCDEF01", transport: "USB")],
+                                        developers: [phone])
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged.compactMap(\.locationTarget).count, 1)
+        XCTAssertNil(merged[1].locationTarget)
+    }
+
+    @MainActor
+    func testAutomaticUsesBuiltInAndKeepsUSBViewing() async throws {
+        let phone = try fixture(transport: "wired")
+        let usb = MirrorDevice(id: "USB-ID", name: "Phone", platform: .ios, connection: "USB", state: "device")
+        let cable = IOSDeviceEndpoint(id: "usb-id", transport: "USB")
+        var requests = 0
+        let model = AppModel(sessionFactory: { owner, device, options in
+            MirrorSession(owner: owner, device: device, options: options, windowFactory: { _ in StubWindow() },
+                          captureStarter: { _, _ in })
+        }, requestIOSAccess: { requests += 1; return true })
+        defer { model.stopAll() }
+        await model.refreshIOS(usb: [usb], endpoints: [cable]) { [phone] }
+        XCTAssertEqual(model.devices.count, 1)
+        XCTAssertEqual(model.selectedDevice?.builtInEndpoint, cable)
+        XCTAssertEqual(model.selectedDevice?.fallbackCoreID, phone.identifier)
+        await model.connect()
+        let session = try XCTUnwrap(model.sessions[usb.id])
+        XCTAssertTrue(session.device.usesIOSControl)
+        XCTAssertEqual(requests, 0)
+        let prepared = await session.prepareUSBViewing()
+        XCTAssertTrue(prepared)
+        XCTAssertFalse(session.device.usesIOSControl)
+        XCTAssertEqual(session.device.locationEndpoint, cable)
+        XCTAssertEqual(requests, 1)
+        model.stopAll()
+        await model.connect(viewOnly: true)
+        XCTAssertFalse(try XCTUnwrap(model.sessions[usb.id]).device.usesIOSControl)
+        XCTAssertEqual(requests, 2)
+    }
+
+    @MainActor
+    func testProviderIsolationAndMirrorRetryRules() async throws {
+        let wifi = IOSDeviceEndpoint(id: "USB-ID", transport: "Network")
+        let phone = try fixture()
+        let model = AppModel()
+        await model.refreshIOS(usb: [], endpoints: [wifi], provider: .builtIn) { XCTFail("Called Xcode"); return [] }
+        XCTAssertEqual(model.selectedDevice?.builtInEndpoint, wifi)
+        XCTAssertNil(model.selectedDevice?.coreDeviceID)
+        await model.refreshIOS(usb: [], endpoints: [wifi], provider: .xcode) { [phone] }
+        XCTAssertEqual(model.devices.count, 1)
+        XCTAssertTrue(try XCTUnwrap(model.selectedDevice).usesCoreDevice)
+        XCTAssertNil(model.selectedDevice?.locationEndpoint)
+        XCTAssertTrue(IOSRemoteSession.canRetrySetup(TaurossError.message("setup failed"), receivedVideo: false))
+        XCTAssertFalse(IOSRemoteSession.canRetrySetup(TaurossError.message("stream lost"), receivedVideo: true))
+        XCTAssertFalse(IOSRemoteSession.canRetrySetup(DeviceControl.DeviceLocked(), receivedVideo: false))
+        XCTAssertFalse(IOSRemoteSession.canRetrySetup(CancellationError(), receivedVideo: false))
+    }
+
+    @MainActor
+    func testBuiltInWirelessAndOlderLocationSupport() async throws {
+        let wifi = IOSDeviceEndpoint(id: "USB-ID", transport: "Network")
+        func routes(_ phone: DeveloperDevice) -> [MirrorDevice] {
+            BuiltInIOS.combine(DeveloperDevice.combine([phone], usb: []), endpoints: [wifi, wifi], developers: [phone])
+        }
+        let automatic = try routes(fixture())
+        XCTAssertEqual(automatic.map(\.builtInEndpoint), [wifi])
+        XCTAssertEqual(automatic.first?.fallbackCoreID, "core-id")
+        let older = try routes(fixture(version: "17.6"))
+        XCTAssertFalse(older.contains { $0.builtInEndpoint != nil })
+        XCTAssertEqual(older.first?.locationTarget, LocationTarget(coreID: "core-id", endpoint: wifi))
+        XCTAssertEqual(try routes(fixture(version: "17.3")).first?.locationTarget, LocationTarget(coreID: "core-id", endpoint: nil))
+        XCTAssertEqual(try routes(fixture(version: "17.4")).first?.locationEndpoint, wifi)
+        let model = AppModel(sessionFactory: { owner, device, options in
+            MirrorSession(owner: owner, device: device, options: options, windowFactory: { _ in StubWindow() },
+                          captureStarter: { _, _ in })
+        }, requestIOSAccess: { XCTFail("Network control needs no camera permission"); return false })
+        defer { model.stopAll() }
+        await model.refreshIOS(usb: [], endpoints: [wifi]) { [] }
+        await model.connect()
+        let session = try XCTUnwrap(model.sessions[wifi.rowID])
+        XCTAssertEqual(session.device.builtInEndpoint, wifi)
+        XCTAssertNil(session.device.coreDeviceID)
+        try publishTestFrame(to: session.surface)
+        session.updateMetrics()
+        XCTAssertTrue(session.canControlIOS)
+    }
+
+    func testBuiltInVideoDecodesAVCAndHEVC() throws {
+        // One synthetic green 64x64 frame encoded with libx264 and libx265.
+        let samples = [
+            "AAAAAWdkAAqs2UQmwEQAAAMABAAAAwDIPEiWWAAAAAFo6+PLIsAAAAFliIQAK//+2OfzLJOXereQdLvGqqXDqy9r4GQm3R0JYLgNYPaJ",
+            "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQEBYAAAAwCQAAADAAADAB6gIIEFllZpJMrwFoCAAAADAIAAAAyEAAAAAUQBwXK0IkAAAAEoAa8dgPfPgP/xzB/JhH34trx8"
+        ]
+        for (index, sample) in samples.enumerated() {
+            let nals = H264AnnexB.units(try XCTUnwrap(Data(base64Encoded: sample)))
+            XCTAssertEqual(nals.count, 3 + index)
+            let pipe = Pipe(), surface = VideoSurface()
+            for (part, group) in [nals.dropLast(), nals.suffix(1)].enumerated() {
+                var packet = Data([UInt8(index * 2 + 1 - part)])
+                for unit in group { packet.append(contentsOf: [0, 0, 0, 1]); packet.append(unit) }
+                var header = Data()
+                header.appendBE(UInt32(packet.count))
+                try pipe.fileHandleForWriting.write(contentsOf: header + packet)
+            }
+            try pipe.fileHandleForWriting.close()
+            try IOSFrameReader.builtInStream(pipe.fileHandleForReading, to: surface)
+            XCTAssertEqual(surface.metrics().0, CGSize(width: 64, height: 64))
+            XCTAssertEqual(surface.metrics().1, 1)
+        }
+    }
+
     func testCoreDeviceLockSignals() throws {
         for json in [#"{"error":{"code":10003,"domain":"com.apple.dt.CoreDeviceError"}}"#,
                      #"{"error":{"code":1016,"domain":"com.apple.dt.RemotePairingError"}}"#] {
